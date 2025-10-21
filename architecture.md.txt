@@ -1,0 +1,13 @@
+# 🏗️ HyperNesting – System Architecture
+
+## 1. High-Level Flow
+```mermaid
+flowchart TD
+    A[Start Program] --> B[Welcome / File Tab]
+    B -->|Import Parts| C[Parts Tab]
+    B -->|Create Sheets| D[Sheets Tab]
+    C --> E[Nesting Tab]
+    D --> E
+    E -->|Run Algorithm| F[Export Tab]
+    F --> G[DXF / Reports]
+    G --> H[End]

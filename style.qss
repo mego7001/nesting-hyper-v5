@@ -1,0 +1,177 @@
+/* ============================================================================
+   HyperNesting - Professional Light Theme QSS
+   ========================================================================= */
+
+/* --- Global & Main Window --- */
+QWidget {
+    background-color: #F0F0F0;
+    color: #333333;
+    font-family: "Segoe UI", Arial, sans-serif;
+    font-size: 9pt;
+}
+
+QMainWindow {
+    background-color: #F0F0F0;
+}
+
+/* --- Frames & GroupBoxes --- */
+QFrame, QGroupBox {
+    background-color: #EAEAEA;
+    border: 1px solid #D0D0D0;
+    border-radius: 4px;
+    margin-top: 12px;
+}
+
+QGroupBox::title {
+    subcontrol-origin: margin;
+    subcontrol-position: top left;
+    padding: 0 5px;
+    left: 10px;
+    background-color: #EAEAEA;
+    color: #333;
+    font-weight: bold;
+}
+
+/* --- Buttons --- */
+QPushButton {
+    background-color: #DCDCDC;
+    border: 1px solid #B0B0B0;
+    padding: 5px 10px;
+    border-radius: 3px;
+    min-height: 18px; /* Ensure buttons have a minimum height */
+}
+
+QPushButton:hover {
+    background-color: #C8C8C8;
+    border: 1px solid #0078D7;
+}
+
+QPushButton:pressed {
+    background-color: #B0B0B0;
+}
+
+QPushButton:disabled {
+    background-color: #E0E0E0;
+    color: #999999;
+    border: 1px solid #C0C0C0;
+}
+
+/* --- Input Fields --- */
+QLineEdit, QSpinBox, QDoubleSpinBox, QComboBox {
+    background-color: #FFFFFF;
+    border: 1px solid #B0B0B0;
+    border-radius: 3px;
+    padding: 4px;
+    min-height: 18px;
+}
+
+QLineEdit:focus, QSpinBox:focus, QDoubleSpinBox:focus, QComboBox:focus {
+    border: 1px solid #0078D7;
+}
+
+QComboBox::drop-down {
+    subcontrol-origin: padding;
+    subcontrol-position: top right;
+    width: 20px;
+    border-left-width: 1px;
+    border-left-color: #B0B0B0;
+    border-left-style: solid;
+    border-top-right-radius: 3px;
+    border-bottom-right-radius: 3px;
+}
+
+QComboBox::down-arrow {
+    image: url(placeholder); /* qtawesome will override this */
+}
+
+/* --- Tab Widgets --- */
+QTabWidget::pane {
+    border: 1px solid #D0D0D0;
+    border-top: none;
+    background-color: #F0F0F0;
+}
+
+QTabBar::tab {
+    background: #E1E1E1;
+    border: 1px solid #C0C0C0;
+    border-bottom: none;
+    padding: 8px 15px;
+    border-top-left-radius: 4px;
+    border-top-right-radius: 4px;
+    margin-right: 2px;
+}
+
+QTabBar::tab:selected {
+    background: #F0F0F0; /* Match pane background */
+    border-color: #D0D0D0;
+    font-weight: bold;
+}
+
+QTabBar::tab:!selected:hover {
+    background: #D0D0D0;
+}
+
+/* --- Table & List Views --- */
+QTableView, QTableWidget, QTreeView, QListWidget {
+    background-color: #FFFFFF;
+    border: 1px solid #D0D0D0;
+    gridline-color: #E0E0E0;
+    alternate-background-color: #F8F8F8;
+}
+
+QTableView::item:selected, QTableWidget::item:selected, QTreeView::item:selected {
+    background-color: #0078D7;
+    color: white;
+}
+
+QHeaderView::section {
+    background-color: #EAEAEA;
+    border: 1px solid #D0D0D0;
+    padding: 4px;
+    font-weight: bold;
+}
+
+/* --- ScrollBars --- */
+QScrollBar:vertical {
+    border: none;
+    background: #E0E0E0;
+    width: 12px;
+    margin: 0px 0px 0px 0px;
+}
+QScrollBar::handle:vertical {
+    background: #B0B0B0;
+    min-height: 20px;
+    border-radius: 6px;
+}
+QScrollBar::handle:vertical:hover {
+    background: #A0A0A0;
+}
+QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical {
+    height: 0px;
+}
+
+QScrollBar:horizontal {
+    border: none;
+    background: #E0E0E0;
+    height: 12px;
+    margin: 0px 0px 0px 0px;
+}
+QScrollBar::handle:horizontal {
+    background: #B0B0B0;
+    min-width: 20px;
+    border-radius: 6px;
+}
+QScrollBar::handle:horizontal:hover {
+    background: #A0A0A0;
+}
+QScrollBar::add-line:horizontal, QScrollBar::sub-line:horizontal {
+    width: 0px;
+}
+
+/* --- Other --- */
+QSplitter::handle {
+    background-color: #D0D0D0;
+}
+QSplitter::handle:hover {
+    background-color: #0078D7;
+}

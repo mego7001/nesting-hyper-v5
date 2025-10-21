@@ -1,11 +1,11 @@
 # =============================================================================
-#           برنامج Hyper Nesting - النسخة النهائية المدمجة (v5.2 - مصحح)
+#           برنامج Hyper Nesting - النسخة النهائية المدمجة (v5.3 - متزامن)
 #           الملف 1: main_app.py (الملف الرئيسي والمحرك)
 # =============================================================================
 # الوصف:
-# (تم تصحيح خطأ ModuleNotFoundError)
-# تم حذف الاعتماد على ezdxf.geom واستبداله بمنطق الاستيراد "التجميع الذكي" (من v4.5)
-# لحل مشكلة الثقوب والتوافق مع إصدارات ezdxf الأقدم.
+# (تم التعديل النهائي)
+# تم تصحيح دالة 'handle_nesting_finished' لتقوم بإرسال النتائج
+# إلى كلٍ من nesting_tab و export_tab (لتفعيل الواجهة الجديدة).
 # =============================================================================
 
 import sys
@@ -16,36 +16,40 @@ import time
 import random
 import json
 import uuid
-import traceback  # <-- مدمج: لاستخراج تقارير الأخطاء الكاملة
+import traceback
 from typing import List, Dict, Tuple
 
-# --- مكتبات مطلوبة (تأكد من تثبيتها) ---
 import ezdxf
 from ezdxf import recover
-# (تم حذف استيراد ezdxf.geom لأنه تسبب في الانهيار)
 
 from PyQt6.QtWidgets import (
-    QApplication, QMainWindow, QWidget, QHBoxLayout,
-    QVBoxLayout, QPushButton, QLabel, QFrame, QStackedWidget,
-    QTabWidget, QMessageBox, QFileDialog, QProgressDialog
+    QApplication, QMainWindow, QWidget, QHBoxLayout, QVBoxLayout, QPushButton, QLabel, QMenuBar,
+    QFrame, QStackedWidget, QTabWidget, QMessageBox, QFileDialog, QProgressDialog, QDialog
 )
 from PyQt6.QtGui import QFont, QCursor
 from PyQt6.QtCore import Qt, QSize, QRunnable, QThreadPool, QObject, pyqtSignal
+
 from shapely.geometry import Polygon, MultiPolygon, box, Point, LineString
 from shapely.ops import unary_union
 from shapely import wkt
-from shapely.affinity import scale as shapely_scale, rotate as shapely_rotate, translate as shapely_translate  # إضافة هذا السطر
+from shapely.affinity import scale as shapely_scale, rotate as shapely_rotate, translate as shapely_translate
+
 import qtawesome as qta
 
-# --- استيراد المكونات من الملفات الـ 5 الأخرى ---
-from parts_tab import PartsTab
-from sheets_tab import SheetsTab
-from nesting_tab import NestingTab
-from export_tab import ExportTab
-from ui_components import (
-    WelcomePage, PreferencesPage, AddShapeDialog, AddSheetsDialog,
-    DxfExportDialog, SummaryReportViewer, DetailedReportViewer
-)
+try:
+    from parts_tab import PartsTab, CadImporterDialog
+    from sheets_tab import SheetsTab
+    from nesting_tab import NestingTab
+    from export_tab import ExportTab
+    from ui_components import (
+        WelcomePage, PreferencesPage, AddShapeDialog, AddSheetsDialog,
+        DxfExportDialog, SummaryReportViewer, DetailedReportViewer, EditSheetDialog
+    )
+except ImportError as e:
+    print(f"!!! خطأ فادح: فشل في استيراد المكونات: {e}")
+    print("!!! تأكد من وجود جميع الملفات (parts_tab.py, sheets_tab.py, ...) في نفس المجلد.")
+    sys.exit(-1)
+
 
 # =============================================================================
 # --- القسم 1: نماذج البيانات (Data Models) ---
@@ -55,11 +59,11 @@ class Part:
     """Class to hold all data for a single part."""
     def __init__(self, id, geometry, name, quantity=1, rotation=0, op_type='cut'):
         self.id = id
-        self.geometry = geometry  # كائن Shapely Polygon (قد يحتوي على ثقوب)
+        self.geometry = geometry  
         self.name = name
         self.quantity = quantity
         self.rotation = rotation
-        self.op_type = op_type  # 'cut' or 'mark'
+        self.op_type = op_type  
 
 class Sheet:
     """Class to hold all data for a single sheet (or remnant)."""
@@ -70,7 +74,6 @@ class Sheet:
         self.name = name
         self.quantity = quantity
         self.priority = priority
-        # Geometry: Box(0,0,W,H) للوح العادي، أو كائن Polygon معقد للبقايا
         self.geometry = geometry if geometry else box(0, 0, width, height)
 
 
@@ -79,12 +82,9 @@ class Sheet:
 # =============================================================================
 
 class WorkerSignals(QObject):
-    """
-    Defines the signals available from a running worker thread.
-    """
-    finished = pyqtSignal(list)  # (list) -> قائمة النتائج
-    error = pyqtSignal(str)      # (str) -> رسالة الخطأ
-    progress = pyqtSignal(int, str)  # (int, str) -> النسبة المئوية، رسالة الحالة
+    finished = pyqtSignal(list)  
+    error = pyqtSignal(str)      
+    progress = pyqtSignal(int, str)  
 
 
 # =============================================================================
@@ -94,22 +94,20 @@ class WorkerSignals(QObject):
 class NestingEngine:
     """
     محرك الرص الفعلي (Bottom-Left Fill).
-    هذا المحرك هو "العامل" الذي تستخدمه الخوارزمية الجينية لتقييم كل حل.
     """
     def __init__(self, sheet_polygon: Polygon, spacing: float):
         self.sheet_boundary = sheet_polygon
         self.spacing = spacing
-        self.placed_parts_union = Polygon()  # اتحاد كل الأجزاء التي تم وضعها
+        self.placed_parts_union = Polygon()  
 
     def place_parts(self, parts_to_place: List[Polygon]) -> Tuple[List[Polygon], List[Polygon]]:
-        """محاولة وضع قائمة من الأشكال (بالترتيب) على اللوح."""
         placed_geometries = []
         unplaced_geometries = []
 
         for part_geom in parts_to_place:
             best_pos = self._find_best_position(part_geom)
             if best_pos:
-                placed_geom = shapely_translate(part_geom, xoff=best_pos[0], yoff=best_pos[1])  # استخدام shapely_translate
+                placed_geom = shapely_translate(part_geom, xoff=best_pos[0], yoff=best_pos[1])  
                 placed_geometries.append(placed_geom)
                 buffered_geom = placed_geom.buffer(self.spacing / 2, cap_style=3, join_style=2)
                 self.placed_parts_union = unary_union([self.placed_parts_union, buffered_geom])
@@ -119,7 +117,6 @@ class NestingEngine:
         return placed_geometries, unplaced_geometries
 
     def _find_best_position(self, part_polygon: Polygon) -> Tuple[float, float]:
-        """إيجاد أفضل موضع (أسفل اليسار) لوضع القطعة الحالية."""
         part_with_spacing = part_polygon.buffer(self.spacing / 2, cap_style=3, join_style=2)
         
         candidate_points = [(self.sheet_boundary.bounds[0], self.sheet_boundary.bounds[1])]
@@ -127,15 +124,15 @@ class NestingEngine:
             geoms_to_check = self.placed_parts_union.geoms if hasattr(self.placed_parts_union, 'geoms') else [self.placed_parts_union]
             for geom in geoms_to_check:
                 bounds = geom.bounds
-                candidate_points.append((bounds[2], bounds[1])) # أعلى اليمين
-                candidate_points.append((bounds[0], bounds[3])) # أسفل اليسار
+                candidate_points.append((bounds[2], bounds[1])) 
+                candidate_points.append((bounds[0], bounds[3])) 
 
         best_pos = None
         min_score = float('inf')  
 
         for cx, cy in candidate_points:
             part_bounds = part_with_spacing.bounds
-            trial_polygon = shapely_translate(part_with_spacing, cx - part_bounds[0], cy - part_bounds[1])  # استخدام shapely_translate
+            trial_polygon = shapely_translate(part_with_spacing, cx - part_bounds[0], cy - part_bounds[1])  
             
             if self.sheet_boundary.contains(trial_polygon) and not self.placed_parts_union.intersects(trial_polygon):
                 trial_bounds = trial_polygon.bounds
@@ -148,8 +145,7 @@ class NestingEngine:
 
 class GeneticAlgorithmWorker(QRunnable):
     """
-    المحرك الحقيقي 100%.
-    يعمل في خيط منفصل (Thread) لتشغيل الخوارزمية الجينية دون تجميد الواجهة.
+    المحرك الحقيقي 100%. (يعمل في خيط منفصل).
     """
     def __init__(self, parts: List[Part], sheet: Sheet, params: Dict):
         super().__init__()
@@ -208,8 +204,20 @@ class GeneticAlgorithmWorker(QRunnable):
             if best_solution_overall is None:
                  raise ValueError("No valid solution found after all generations.")
 
+            # (منطق جديد) تطبيق هوامش اللوح على الشكل النهائي قبل التصدير
+            margin_top = self.params.get('sheet_margin_top', 0)
+            margin_bottom = self.params.get('sheet_margin_bottom', 0)
+            margin_left = self.params.get('sheet_margin_left', 0)
+            margin_right = self.params.get('sheet_margin_right', 0)
+            bounds = self.sheet_polygon.bounds
+            margin_box = box(bounds[0] + margin_left, bounds[1] + margin_bottom,
+                             bounds[2] - margin_right, bounds[3] - margin_top)
+            
+            # استخدام التقاطع لضمان عمله مع البقايا المعقدة
+            final_sheet_area = self.sheet_polygon.intersection(margin_box)
+
             self.signals.progress.emit(100, "Finalizing best solution...")
-            final_engine = NestingEngine(self.sheet_polygon, self.params['part_spacing'])
+            final_engine = NestingEngine(final_sheet_area, self.params['part_spacing'])
             final_parts_geom = [shapely_rotate(self.parts_pool[gene['part_idx']]['geometry'], 
                                              gene['rotation'], 
                                              origin='centroid') for gene in best_solution_overall]
@@ -217,7 +225,7 @@ class GeneticAlgorithmWorker(QRunnable):
             
             total_parts_area = sum(p.area for p in placed)
             sheet_area = self.sheet_polygon.area
-            efficiency = (total_parts_area / sheet_area) * 100 if sheet_area > 0 else 0
+            efficiency = (total_parts_area / final_sheet_area.area) * 100 if final_sheet_area.area > 0 else 0
             
             end_time = time.time()
             time_taken = end_time - start_time
@@ -249,17 +257,37 @@ class GeneticAlgorithmWorker(QRunnable):
         return population
 
     def _evaluate_fitness(self, chromosome):
-        engine = NestingEngine(self.sheet_polygon, self.params['part_spacing'])
+        # (منطق جديد) تطبيق هوامش اللوح
+        margin_top = self.params.get('sheet_margin_top', 0)
+        margin_bottom = self.params.get('sheet_margin_bottom', 0)
+        margin_left = self.params.get('sheet_margin_left', 0)
+        margin_right = self.params.get('sheet_margin_right', 0)
+        bounds = self.sheet_polygon.bounds
+        margin_box = box(bounds[0] + margin_left, bounds[1] + margin_bottom,
+                         bounds[2] - margin_right, bounds[3] - margin_top)
+        
+        # استخدام التقاطع لضمان عمله مع البقايا المعقدة
+        nesting_area = self.sheet_polygon.intersection(margin_box)
+
+        engine = NestingEngine(nesting_area, self.params['part_spacing'])
         parts_to_place = [shapely_rotate(self.parts_pool[gene['part_idx']]['geometry'], 
                                        gene['rotation'], 
                                        origin='centroid') for gene in chromosome]
         placed, unplaced = engine.place_parts(parts_to_place)
         
         if not placed: return float('inf')
-        
+
         bounds = unary_union(placed).convex_hull.bounds
         nest_area = (bounds[2] - bounds[0]) * (bounds[3] - bounds[1])
-        return nest_area + (len(unplaced) * self.sheet_polygon.area * 10000)
+        
+        # (منطق جديد) تطبيق استراتيجية التكرار
+        strategy = self.params.get('nesting_strategy', 'efficiency')
+        penalty = 0
+        if strategy == 'repeats':
+            unique_part_ids = {self.parts_pool[gene['part_idx']]['id'] for gene in chromosome if gene['part_idx'] < len(placed)}
+            penalty = len(unique_part_ids) * self.sheet_polygon.area # عقوبة كبيرة لكل نوع فريد
+
+        return nest_area + (len(unplaced) * self.sheet_polygon.area * 10000) + penalty
 
     def _selection(self, population, fitness_values, k=3):
         selected = []
@@ -272,13 +300,31 @@ class GeneticAlgorithmWorker(QRunnable):
     def _crossover(self, p1, p2, rotations, rate=0.9):
         if random.random() > rate: return list(p1), list(p2)
         size = len(p1)
-        c1_genes = [g['part_idx'] for g in p1]; c2_genes = [g['part_idx'] for g in p2]
+        p1_genes = [g['part_idx'] for g in p1]
+
+        # اختيار نقطتين عشوائيتين للقطع
         start, end = sorted(random.sample(range(size), 2))
-        c1_middle = c1_genes[start:end+1]; c2_middle = c2_genes[start:end+1]
-        c1_remaining = [g for g in c2_genes if g not in c1_middle]
-        c2_remaining = [g for g in c1_genes if g not in c2_middle]
-        c1_final_genes = c1_remaining[:start] + c1_middle + c1_remaining[start:]
-        c2_final_genes = c2_remaining[:start] + c2_middle + c2_remaining[start:]
+        
+        # --- (المنطق المحسن باستخدام Sets لتحسين الأداء بشكل كبير) ---
+        def create_child(parent1_genes, parent2_genes):
+            child_genes = [None] * size
+            # 1. نسخ المقطع من الأب الأول
+            segment = parent1_genes[start:end+1]
+            child_genes[start:end+1] = segment
+            segment_set = set(segment)
+            
+            # 2. ملء الباقي من الأب الثاني بالترتيب
+            current_pos = (end + 1) % size
+            for gene in parent2_genes:
+                if gene not in segment_set:
+                    if current_pos == start: current_pos = (end + 1) % size # تخطي المقطع المنسوخ
+                    child_genes[current_pos] = gene
+                    current_pos = (current_pos + 1) % size
+            return child_genes
+
+        c1_final_genes = create_child(p1_genes, [g['part_idx'] for g in p2])
+        c2_final_genes = create_child([g['part_idx'] for g in p2], p1_genes)
+
         c1 = [{'part_idx': i, 'rotation': random.choice(rotations)} for i in c1_final_genes]
         c2 = [{'part_idx': i, 'rotation': random.choice(rotations)} for i in c2_final_genes]
         return c1, c2
@@ -297,19 +343,41 @@ class GeneticAlgorithmWorker(QRunnable):
 # =============================================================================
 class NestingMainWindow(QWidget):
     """
-    هذه هي "مساحة العمل" التي تحتوي على التبويبات الأربعة.
-    وهي أيضًا "العقل" الذي يخزن البيانات (الأجزاء، الألواح) وينفذ العمليات الرئيسية.
+    العقل المدبر لمساحة العمل (يخزن البيانات وينفذ العمليات).
     """
-    def __init__(self, parent=None):
+    def __init__(self, main_controller, parent=None):
         super().__init__(parent)
+        self.main_controller = main_controller
         self.parts: List[Part] = []       
         self.sheets: List[Sheet] = []     
         self.nesting_results = []
+        self.current_selected_result_index: int = 0
         self.threadpool = QThreadPool()
         self.worker = None
 
         main_layout = QVBoxLayout(self)
-        main_layout.setContentsMargins(0, 0, 0, 0)
+        main_menu_bar = QMenuBar(self)
+        main_layout.addWidget(main_menu_bar)
+
+        file_menu = main_menu_bar.addMenu("&File")
+        new_action = file_menu.addAction("New Project")
+        open_action = file_menu.addAction("Open Project")
+        save_action = file_menu.addAction("Save Project")
+        save_as_action = file_menu.addAction("Save Project As...")
+        file_menu.addSeparator()
+        prefs_action = file_menu.addAction("Preferences")
+        file_menu.addSeparator()
+        close_action = file_menu.addAction("Close Project (Back to Welcome)")
+        exit_action = file_menu.addAction("Exit")
+
+        new_action.triggered.connect(self.main_controller.new_project)
+        open_action.triggered.connect(self.main_controller.open_project)
+        save_action.triggered.connect(self.main_controller.save_project)
+        save_as_action.triggered.connect(self.main_controller.save_project_as)
+        prefs_action.triggered.connect(self.main_controller.show_preferences_page)
+        close_action.triggered.connect(self.main_controller.show_welcome_page)
+        exit_action.triggered.connect(self.main_controller.close)
+
         self.tabs = QTabWidget()
         main_layout.addWidget(self.tabs)
 
@@ -323,153 +391,100 @@ class NestingMainWindow(QWidget):
         self.tabs.addTab(self.nesting_tab, qta.icon("fa5s.cogs"), "Nesting")
         self.tabs.addTab(self.export_tab, qta.icon("fa5s.file-export"), "Export & Reports")
 
+    def add_parts_from_importer(self, parts_list: List[Part]):
+        """
+        (وظيفة جديدة)
+        تستقبل قائمة من كائنات Part الجاهزة من نافذة الاستيراد وتضيفها مباشرة.
+        """
+        if not parts_list: return
+        self.parts.extend(parts_list)
+        self.parts_tab.update_table_view()
+        QMessageBox.information(self, "Import Complete", f"Successfully added {len(parts_list)} new part(s) from the importer.")
+
+    def analyze_dxf_file(self, filepath: str) -> Dict:
+        """
+        (وظيفة جديدة)
+        هذه هي الوظيفة المركزية لتحليل ملف DXF. يتم استدعاؤها من CadImporterDialog.
+        تقوم بتحليل الملف وتجميع الأجزاء وإرجاع قاموس منظم بالنتائج.
+        """
+        try:
+            doc, auditor = recover.readfile(filepath)
+            if not doc:
+                return {"error": f"Could not load '{os.path.basename(filepath)}'. It may be severely corrupted."}
+            
+            msp = doc.modelspace()
+            
+            # 1. استخراج الكيانات الخام وطبقاتها
+            raw_geometries = list(msp)
+            layers_data = {}
+            for entity in raw_geometries:
+                layer_name = entity.dxf.layer
+                if layer_name not in layers_data:
+                    layer = doc.layers.get(layer_name)
+                    layers_data[layer_name] = {"entities": [], "color": layer.rgb}
+                layers_data[layer_name]["entities"].append(entity)
+
+            # =============================================================================
+            # --- (الخوارزمية الجديدة) منطق التحليل المعتمد على الهندسة ---
+            # =============================================================================
+            
+            # 2. استخراج كل الكيانات وتحويلها إلى أشكال Shapely
+            closed_shapes = []
+            open_lines = []
+            query = 'LINE ARC SPLINE LWPOLYLINE POLYLINE CIRCLE' # لا نحتاج INSERT هنا
+            for entity in msp.query(query):
+                try:
+                    if entity.dxftype() == 'CIRCLE':
+                        geom = Point(entity.dxf.center).buffer(entity.dxf.radius)
+                        if geom.is_valid: closed_shapes.append(geom)
+                    elif entity.dxftype() in {'LWPOLYLINE', 'POLYLINE'}:
+                        if entity.is_closed:
+                            points = [(p[0], p[1]) for p in entity.points()]
+                            if len(points) >= 3:
+                                geom = Polygon(points)
+                                if geom.is_valid: closed_shapes.append(geom)
+                        else: # خط مفتوح
+                            points = [v.xyz for v in entity.flattening(distance=0.1)]
+                            if len(points) >= 2:
+                                geom = LineString(points)
+                                if geom.is_valid: open_lines.append(geom)
+                    elif entity.dxftype() in {'LINE', 'ARC', 'SPLINE'}:
+                        points = [v.xyz for v in entity.flattening(distance=0.1)]
+                        if len(points) >= 2:
+                            geom = LineString(points)
+                            if geom.is_valid: open_lines.append(geom)
+                except Exception:
+                    continue # تجاهل الكيانات غير الصالحة
+
+            if not closed_shapes:
+                return {"error": "No valid closed shapes (polygons, circles) found in the file."}
+
+            # 3. منطق التجميع الذكي
+            processed_parts = []
+            outer_frame = max(closed_shapes, key=lambda p: p.area)
+            other_shapes = [p for p in closed_shapes if p is not outer_frame]
+
+            # 4. البحث عن الثقوب وخطوط التعليم داخل الإطار الخارجي
+            holes_coords = [h.exterior.coords for h in other_shapes if outer_frame.contains(h)]
+            mark_lines = [line for line in open_lines if outer_frame.contains(line)]
+
+            # 5. إنشاء الجزء الرئيسي (cut) مع ثقوبه
+            main_part_geom = Polygon(outer_frame.exterior.coords, holes_coords)
+            main_part_name = f"{os.path.splitext(os.path.basename(filepath))[0]}_Main"
+            processed_parts.append(Part(id=uuid.uuid4(), geometry=main_part_geom, name=main_part_name, op_type='cut'))
+
+            # 6. إنشاء أجزاء منفصلة لخطوط التعليم (mark)
+            for i, line in enumerate(mark_lines):
+                mark_part_name = f"{main_part_name}_BendLine_{i+1}"
+                processed_parts.append(Part(id=uuid.uuid4(), geometry=line, name=mark_part_name, op_type='mark'))
+
+            return {"raw_geometries": raw_geometries, "layers": layers_data, "processed_parts": processed_parts}
+
+        except Exception as e:
+            return {"error": f"An unexpected error occurred: {e}\n{traceback.format_exc()}"}
+
     def get_parts(self): return self.parts
     def get_sheets(self): return self.sheets
-
-    # =============================================================================
-    # ---  (مدمج v4.5) منطق الاستيراد مع التجميع الذكي للثقوب ومعالجة الأخطاء  ---
-    # =============================================================================
-    def import_parts_from_files(self, filepaths):
-        total_parts_added = 0
-        QApplication.setOverrideCursor(QCursor(Qt.CursorShape.WaitCursor))
-
-        for path in filepaths:
-            if not path.lower().endswith('.dxf'):
-                QMessageBox.warning(self, "Invalid File Type", f"File {os.path.basename(path)} is not a DXF file.")
-                continue
-            
-            # --- الفحص المتقدم للملف (من v4.4) ---
-            try:
-                try:
-                    with open(path, 'rb') as f:
-                        initial_bytes = f.read(22)
-                    if initial_bytes.startswith(b'AutoCAD Binary DXF'):
-                        raise TypeError("Binary DXF")
-                    initial_bytes.decode('utf-8') 
-                except (UnicodeDecodeError, TypeError):
-                    QMessageBox.critical(self, "Import Error: Binary File Detected",
-                                         f"The file '{os.path.basename(path)}' appears to be a Binary DXF or has an invalid encoding, which is not supported.\n\n"
-                                         "Please re-save it as a text-based ASCII DXF file (e.g., AutoCAD 2013 ASCII DXF).")
-                    continue
-
-                doc, auditor = recover.readfile(path)
-                if not doc:
-                    QMessageBox.critical(self, "Critical DXF Error", f"Could not load '{os.path.basename(path)}'. It may be severely corrupted.")
-                    continue
-                if auditor.has_errors:
-                    print(f"Audit report for {path}: {len(auditor.errors)} errors found and fixed/ignored.")
-
-                # --- دالة مساعدة داخلية لمعالجة الكيانات (من v4.5) ---
-                def process_entity(entity, processed_blocks=None):
-                    if processed_blocks is None: processed_blocks = set()
-                    try:
-                        geom, op_type = None, None
-                        if entity.dxftype() == 'CIRCLE':
-                            center, radius = entity.dxf.center, entity.dxf.radius
-                            geom, op_type = Point(center.x, center.y).buffer(radius), 'cut'
-                        elif entity.dxftype() in {'LWPOLYLINE', 'POLYLINE'} and entity.is_closed:
-                            points = [(p[0], p[1]) for p in entity.points()] if entity.dxftype() == 'LWPOLYLINE' else [(v.dxf.location.x, v.dxf.location.y) for v in entity.vertices]
-                            if len(points) >= 3: geom, op_type = Polygon(points), 'cut'
-                        elif entity.dxftype() in {'LINE', 'ARC', 'SPLINE'} or (entity.dxftype() in {'LWPOLYLINE', 'POLYLINE'} and not entity.is_closed):
-                            # التسطيح (Flattening) مطلوب للتعامل مع الأقواس والخطوط المنحنية
-                            points = [v.xyz for v in entity.flattening(distance=0.1)]
-                            if len(points) >= 2: geom, op_type = LineString(points), 'mark'
-                        elif entity.dxftype() == 'INSERT':
-                            block_name = entity.dxf.name
-                            if block_name in processed_blocks: return [] # منع التكرار اللانهائي
-                            block = doc.blocks.get(block_name)
-                            if not block: return []
-                            processed_blocks.add(block_name)
-                            all_geometries = [geo for sub_entity in block for geo in process_entity(sub_entity, processed_blocks)]
-                            processed_blocks.remove(block_name) # السماح بإعادة استخدام البلوك
-                            if not all_geometries: return []
-                            
-                            final_transformed_geoms = []
-                            for sub_geom, sub_op_type in all_geometries:
-                                if sub_geom:
-                                    # تطبيق التحويلات (scale, rotation, insert) الخاصة بالبلوك
-                                    if entity.dxf.hasattr('xscale'): sub_geom = shapely_scale(sub_geom, xfact=entity.dxf.xscale, yfact=entity.dxf.yscale, origin=(0, 0))
-                                    if entity.dxf.hasattr('rotation'): sub_geom = shapely_rotate(sub_geom, angle=entity.dxf.rotation, origin=(0, 0))
-                                    if entity.dxf.hasattr('insert'): sub_geom = shapely_translate(sub_geom, xoff=entity.dxf.insert.x, yoff=entity.dxf.insert.y)
-                                    final_transformed_geoms.append((sub_geom, sub_op_type))
-                            return final_transformed_geoms
-                        return [(geom, op_type)] if geom else []
-                    except Exception:
-                        return [] # تجاهل الكيانات الفردية التي تسبب خطأ
-                
-                # --- منطق التجميع الذكي للثقوب (من v4.5) ---
-                
-                # 1. استخراج كل الأشكال الهندسية الصالحة من الملف إلى قوائم مؤقتة
-                all_cut_geoms = []
-                all_mark_geoms = []
-                
-                msp = doc.modelspace()
-                query = 'LINE ARC SPLINE LWPOLYLINE POLYLINE CIRCLE INSERT' # <-- الكود الصحيح (بمسافات)
-                for entity in msp.query(query):
-                    processed_geometries = process_entity(entity)
-                    for final_geometry, op_type in processed_geometries:
-                        if final_geometry and final_geometry.is_valid:
-                            if op_type == 'cut':
-                                all_cut_geoms.append(final_geometry)
-                            elif op_type == 'mark':
-                                all_mark_geoms.append(final_geometry)
-
-                # 2. تجميع أشكال القطع (CUT) التي بداخلها ثقوب
-                ungrouped_cuts = list(all_cut_geoms)
-                while ungrouped_cuts:
-                    # العثور على أكبر شكل متبقي وافتراضه كحد خارجي
-                    largest_geom = max(ungrouped_cuts, key=lambda g: g.area)
-                    ungrouped_cuts.remove(largest_geom)
-                    
-                    holes = []
-                    remaining_cuts = []
-                    
-                    # البحث عن كل الأشكال الأخرى التي تقع "بالكامل" داخل هذا الشكل
-                    for geom in ungrouped_cuts:
-                        if largest_geom.contains(geom):
-                            holes.append(geom.exterior.coords) # إضافة الشكل الداخلي كـ "ثقب"
-                        else:
-                            remaining_cuts.append(geom) # الاحتفاظ به للتكرار القادم (قد يكون قطعة أخرى)
-                    
-                    # 3. إنشاء القطعة النهائية (بالثقوب إن وجدت)
-                    final_part_geom = Polygon(largest_geom.exterior.coords, holes)
-                    
-                    part_name = f"{os.path.splitext(os.path.basename(path))[0]}_Part_{total_parts_added + 1}"
-                    part_id = f"dxf_{part_name}_{uuid.uuid4()}"
-                    self.parts.append(Part(id=part_id, geometry=final_part_geom, name=part_name, quantity=1, op_type='cut'))
-                    total_parts_added += 1
-                    
-                    ungrouped_cuts = remaining_cuts # متابعة الحلقة بباقي الأشكال
-
-                # 4. إضافة جميع أشكال التحديد (MARK) كقطع منفصلة
-                for mark_geom in all_mark_geoms:
-                    part_name = f"{os.path.splitext(os.path.basename(path))[0]}_Mark_{total_parts_added + 1}"
-                    part_id = f"dxf_{part_name}_{uuid.uuid4()}"
-                    self.parts.append(Part(id=part_id, geometry=mark_geom, name=part_name, quantity=1, op_type='mark'))
-                    total_parts_added += 1
-
-            except ezdxf.DXFStructureError as e:
-                QMessageBox.critical(self, "Import Error: DXF Structure Problem",
-                                     f"The file '{os.path.basename(path)}' has a structural problem.\n\n"
-                                     f"<b>This is often caused by an unsupported DXF version or file corruption.</b>\n\n"
-                                     f"<b>Recommended Solution:</b>\nOpen the file in a CAD program and 'Save As' to a standard text format like 'AutoCAD 2013 ASCII DXF'.\n\n"
-                                     f"<i>Technical Details: {e}</i>")
-            except Exception:
-                # --- نظام تشخيص الأخطاء الكامل (Traceback) ---
-                error_details = traceback.format_exc()
-                print("--- UNEXPECTED IMPORT ERROR (TRACEBACK) ---")
-                print(error_details)
-                print("---------------------------------------------")
-                QMessageBox.critical(self, "Unexpected Import Error",
-                                     f"An unknown technical error occurred while processing '{os.path.basename(path)}'.\n\n"
-                                     "<b>Please check the terminal (console) window for the complete technical details of the error.</b>")
-        
-        QApplication.restoreOverrideCursor()
-        if total_parts_added > 0:
-            self.parts_tab.update_table_view()
-            QMessageBox.information(self, "Import Complete", f"Successfully created {total_parts_added} new parts (with smart hole detection).")
-        elif filepaths:
-            QMessageBox.warning(self, "Import Finished", "No new valid, closed parts could be imported.")
 
     # --- 2. منطق إدارة الأجزاء (يتم استدعاؤه بواسطة parts_tab) ---
     
@@ -496,7 +511,6 @@ class NestingMainWindow(QWidget):
             if col_name == 'quantity': part.quantity = int(value)
             elif col_name == 'name': part.name = str(value)
             elif col_name == 'rotation': part.rotation = int(value)
-        self.parts_tab.update_totals_labels()
 
     def rotate_parts_by_indices(self, indices, angle):
         for index in indices:
@@ -519,12 +533,14 @@ class NestingMainWindow(QWidget):
                                      quantity=sheet_info['quantity'], 
                                      priority=sheet_info.get('priority', 1)))
         self.sheets_tab.update_table_view()
+        self.nesting_tab.refresh_sheets_combo() # (إضافة): تحديث قائمة التعشيش فوراً
 
     def remove_sheets_by_indices(self, indices):
         indices.sort(reverse=True)
         for index in indices:
             if 0 <= index < len(self.sheets): del self.sheets[index]
         self.sheets_tab.update_table_view()
+        self.nesting_tab.refresh_sheets_combo() # (إضافة): تحديث قائمة التعشيش فوراً
     
     # --- 4. منطق التعشيش وحفظ البقايا (يتم استدعاؤه بواسطة nesting_tab) ---
 
@@ -532,6 +548,11 @@ class NestingMainWindow(QWidget):
         if not self.parts:
             QMessageBox.warning(self, "Missing Data", "Please add parts before starting.")
             return
+        parts_to_nest = [p for p in self.parts if p.op_type == 'cut']
+        if not parts_to_nest:
+            QMessageBox.warning(self, "No Parts", "No 'CUT' type parts found to nest.")
+            return
+
         if not sheet_id:
              QMessageBox.warning(self, "Missing Data", "Please add and select a sheet before starting.")
              return
@@ -542,26 +563,42 @@ class NestingMainWindow(QWidget):
              return
 
         self.nesting_tab.toggle_buttons(is_running=True)
-        self.worker = GeneticAlgorithmWorker([p for p in self.parts], selected_sheet, params) 
+        self.worker = GeneticAlgorithmWorker(parts_to_nest, selected_sheet, params) 
         self.worker.signals.finished.connect(self.handle_nesting_finished)
         self.worker.signals.error.connect(self.handle_nesting_error)
         self.worker.signals.progress.connect(self.nesting_tab.update_progress)
         self.threadpool.start(self.worker)
 
     def cancel_nesting(self):
-        if self.worker: self.worker.cancel()
+        if self.worker: self.worker.is_cancelled = True # إرسال إشارة الإلغاء
         self.nesting_tab.toggle_buttons(is_running=False)
 
+    # =============================================================================
+    # --- (التعديل الأهم: v5.3) ---
+    # هذه الدالة ترسل النتائج الآن إلى كلا التبويبين (Nesting و Export)
+    # =============================================================================
     def handle_nesting_finished(self, results):
         self.nesting_results = results  
-        self.nesting_tab.update_results_tree(results)
+        self.current_selected_result_index = 0
+        
+        # 1. إرسال النتائج لتبويب التعشيش (بالاسم الجديد للدالة)
+        if hasattr(self.nesting_tab, 'update_results'): self.nesting_tab.update_results(results)
+        
+        # 2. (جديد) إرسال النتائج أيضاً لتبويب التصدير (كما اتفقنا)
+        if hasattr(self.export_tab, 'update_results'): self.export_tab.update_results(results)
+
+        # 3. إعادة تفعيل الأزرار
         self.nesting_tab.toggle_buttons(is_running=False)
-        self.export_tab.update_status(has_results=True)
+        
+        # (تم حذف self.export_tab.update_status() لأن update_results تقوم بالعمل)
+        
         QMessageBox.information(self, "Success", "Nesting process completed.")
         
     def handle_nesting_error(self, error_message):
         self.nesting_tab.toggle_buttons(is_running=False)
-        self.export_tab.update_status(has_results=False)
+        # مسح النتائج من كلا التبويبين عند حدوث خطأ
+        if hasattr(self.nesting_tab, 'update_results'): self.nesting_tab.update_results([]) 
+        if hasattr(self.export_tab, 'update_results'): self.export_tab.update_results([])
         QMessageBox.critical(self, "Nesting Error", f"An error occurred during nesting:\n{error_message}")
 
     def save_remnant_from_layout(self, layout):
@@ -572,17 +609,22 @@ class NestingMainWindow(QWidget):
                 QMessageBox.information(self, "No Remnant", "No parts were nested, the original sheet is unused.")
                 return
 
-            placed_union = unary_union([p.buffer(self.nesting_tab.get_params()['part_spacing'] / 2) for p in placed_parts])
+            spacing_to_use = self.nesting_tab.get_params().get('part_spacing', 0) / 2
+            placed_union = unary_union([p.buffer(spacing_to_use, cap_style=3, join_style=2) for p in placed_parts])
             remnant_poly = sheet_poly.difference(placed_union)
+            
             if remnant_poly.is_empty:
                 QMessageBox.information(self, "No Remnant", "No usable remnant area was left."); return
 
             remnant_polygons = [remnant_poly] if remnant_poly.geom_type == 'Polygon' else list(remnant_poly.geoms)
             saved_count = 0
             for poly in remnant_polygons:
-                if poly.area < 1.0: continue 
+                if poly.area < 1.0: continue # تجاهل البقايا الصغيرة جداً
                 
                 bounds = poly.bounds
+                # تحريك البقايا إلى نقطة الأصل (0,0) لجعلها لوحاً جديداً صالحاً
+                translated_poly = shapely_translate(poly, xoff=-bounds[0], yoff=-bounds[1])
+                
                 remnant_data = {
                     'id': f"remnant_{uuid.uuid4()}",
                     'name': f"Remnant ({int(bounds[2]-bounds[0])}x{int(bounds[3]-bounds[1])})",
@@ -590,7 +632,7 @@ class NestingMainWindow(QWidget):
                     'height': bounds[3]-bounds[1],
                     'quantity': 1,
                     'priority': 1,
-                    'geometry': poly 
+                    'geometry': translated_poly # استخدام الشكل المنقول إلى الأصل
                 }
                 self.sheets.append(Sheet(**remnant_data))
                 saved_count += 1
@@ -603,7 +645,52 @@ class NestingMainWindow(QWidget):
                 QMessageBox.information(self, "No Remnant", "No usable remnant area was left after filtering small fragments.")
         
         except Exception as e:
-            QMessageBox.critical(self, "Remnant Error", f"Failed to calculate remnant geometry: {e}")
+            QMessageBox.critical(self, "Remnant Error", f"Failed to calculate remnant geometry: {e}\n\n{traceback.format_exc()}")
+
+    def export_layout_to_dxf(self, layout_data: Dict, settings: Dict, filepath: str):
+        """
+        (وظيفة جديدة)
+        تصدير نتيجة التعشيش المحددة إلى ملف DXF باستخدام ezdxf.
+        """
+        doc = ezdxf.new(settings['compatibility']['dxf_version'])
+        msp = doc.modelspace()
+
+        # استخراج البيانات من القاموس
+        sheet_poly = layout_data.get('sheet_poly')
+        placed_parts = layout_data.get('placed_parts_geometries', [])
+
+        # إعدادات الطبقات
+        parts_layer = settings['output_parts']['layer_name']
+        sheet_layer = settings['output_sheets']['layer_name']
+
+        doc.layers.add(name=parts_layer, color=ezdxf.colors.RED)
+        if settings['output_sheets']['enabled']:
+            doc.layers.add(name=sheet_layer, color=ezdxf.colors.BLUE, linetype='DASHED')
+
+        def add_shapely_poly_to_msp(polygon, layer):
+            """وظيفة مساعدة لرسم مضلع Shapely (مع ثقوبه) في ezdxf."""
+            # رسم المحيط الخارجي
+            msp.add_lwpolyline(list(polygon.exterior.coords), close=True, dxfattribs={'layer': layer})
+            # رسم الثقوب الداخلية
+            for interior in polygon.interiors:
+                msp.add_lwpolyline(list(interior.coords), close=True, dxfattribs={'layer': layer})
+
+        # 1. رسم اللوح (إذا طُلب)
+        if settings['output_sheets']['enabled'] and sheet_poly:
+            add_shapely_poly_to_msp(sheet_poly, sheet_layer)
+
+        # 2. رسم الأجزاء المعشّشة
+        for part_poly in placed_parts:
+            add_shapely_poly_to_msp(part_poly, parts_layer)
+
+        # 3. حفظ الملف
+        try:
+            doc.saveas(filepath)
+        except IOError as e:
+            raise IOError(f"Cannot save DXF file to '{filepath}'. Check permissions or path.") from e
+        except Exception as e:
+            raise Exception(f"An unexpected error occurred with ezdxf: {e}") from e
+
 
     # --- 5. منطق حفظ وتحميل المشروع (مدمج بالكامل) ---
     
@@ -665,13 +752,21 @@ class NestingMainWindow(QWidget):
             self.parts_tab.update_table_view()
             self.sheets_tab.update_table_view()
             self.nesting_results = []
-            self.nesting_tab.update_results_tree([])
-            self.export_tab.update_status(has_results=False)
+            self.nesting_tab.update_results([]) # (استخدام الاسم الموحد الجديد)
+            self.export_tab.update_results([]) # (تصفير التبويب التاني)
             
             QMessageBox.information(self, "Success", f"Project loaded successfully from:\n{filepath}")
         except Exception as e:
             QMessageBox.critical(self, "Load Error", f"Failed to load project file. The file may be corrupt.\nError: {e}\n\n{traceback.format_exc()}")
 
+    def set_active_result_index(self, index: int, source_tab_id: str):
+        if index == self.current_selected_result_index:
+            return
+        self.current_selected_result_index = index
+        if source_tab_id != 'nesting':
+            self.nesting_tab.sync_selection(index)
+        if source_tab_id != 'export':
+            self.export_tab.sync_selection(index)
 
 # =============================================================================
 # --- القسم 5: المتحكم الرئيسي (النافذة الخارجية ذات الشريط الجانبي) ---
@@ -679,80 +774,30 @@ class NestingMainWindow(QWidget):
 class MainApplicationWindow(QMainWindow):
     """
     النافذة الرئيسية للبرنامج (الهيكل الخارجي).
-    تدير الشريط الجانبي وتبديل الصفحات (ترحيب، تفضيلات، مساحة العمل).
     """
     def __init__(self):
         super().__init__()
-        self.setWindowTitle("Hyper Nesting - (Final Merged Version v5.2)")
-        self.setGeometry(100, 100, 1600, 900)
-        self.setWindowIcon(qta.icon("fa5s.cogs", color='#004a99'))
+        self.setWindowTitle("Hyper Nesting - (Final Merged Version v5.3)")
+        # تم حذف منطق تحديد الحجم، سيتم التحكم به بواسطة .showMaximized()
+        self.setWindowIcon(qta.icon("fa5s.cogs", color="#004a99"))
         
-        main_widget = QWidget()
-        main_layout = QHBoxLayout(main_widget)
-        main_layout.setContentsMargins(0, 0, 0, 0); main_layout.setSpacing(0)
-        
-        sidebar = self.create_sidebar()
         self.stacked_widget = QStackedWidget()
-        
-        main_layout.addWidget(sidebar)
-        main_layout.addWidget(self.stacked_widget, 1) 
+        self.setCentralWidget(self.stacked_widget)
         
         self.setup_pages()
-        self.setCentralWidget(main_widget)
         self.show_welcome_page()
         
         self.current_project_path = None 
-
-    def create_sidebar(self):
-        """إنشاء الشريط الجانبي الأيسر بكل الأزرار."""
-        sidebar = QFrame()
-        sidebar.setFixedWidth(250)
-        sidebar.setStyleSheet("background-color: #004a99; color: white;")
-        layout = QVBoxLayout(sidebar)
-        layout.setAlignment(Qt.AlignmentFlag.AlignTop)
-        layout.setContentsMargins(15, 20, 15, 20); layout.setSpacing(10)
-
-        buttons_info = [
-            ("Welcome", "fa5s.home", self.show_welcome_page),
-            ("New Project", "fa5s.file-alt", self.new_project),
-            ("Open Project", "fa5s.folder-open", self.open_project),
-            ("Save Project", "fa5s.save", self.save_project),
-            ("Save Project As...", "fa5s.save", self.save_project_as),
-            ("Preferences", "fa5s.cog", self.show_preferences_page),
-            ("About", "fa5s.info-circle", lambda: QMessageBox.information(self, "About", "Hyper Nesting v5.2\nFinal Merged Version."))
-        ]
-        
-        for text, icon, func in buttons_info:
-            layout.addWidget(self.create_sidebar_button(text, icon, func))
-        
-        layout.addStretch()
-        layout.addWidget(self.create_sidebar_button("Exit", "fa5s.times-circle", self.close))
-        return sidebar
-
-    def create_sidebar_button(self, text, icon_name, function):
-        button = QPushButton(f"  {text}")
-        button.setIcon(qta.icon(icon_name, color='white'))
-        button.setIconSize(QSize(20, 20))
-        button.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
-        button.setStyleSheet("""
-            QPushButton { 
-                background-color: transparent; border: none; color: white; 
-                padding: 10px; text-align: left; font-size: 12pt;
-            } 
-            QPushButton:hover { background-color: #005cb3; }
-        """)
-        button.clicked.connect(function)
-        return button
 
     def setup_pages(self):
         """إنشاء الصفحات الثلاث الرئيسية وإضافتها إلى الـ StackedWidget."""
         self.welcome_page = WelcomePage(self)
         self.preferences_page = PreferencesPage(self)
-        self.nesting_workspace = NestingMainWindow(self) 
+        self.nesting_workspace = NestingMainWindow(self, self) 
         
         self.stacked_widget.addWidget(self.welcome_page)
-        self.stacked_widget.addWidget(self.preferences_page)
         self.stacked_widget.addWidget(self.nesting_workspace)
+        self.stacked_widget.addWidget(self.preferences_page)
 
     def show_welcome_page(self): self.stacked_widget.setCurrentWidget(self.welcome_page)
     def show_preferences_page(self): self.stacked_widget.setCurrentWidget(self.preferences_page)
@@ -768,8 +813,8 @@ class MainApplicationWindow(QMainWindow):
             self.nesting_workspace.nesting_results.clear()
             self.nesting_workspace.parts_tab.update_table_view()
             self.nesting_workspace.sheets_tab.update_table_view()
-            self.nesting_workspace.nesting_tab.update_results_tree([])
-            self.nesting_workspace.export_tab.update_status(False)
+            self.nesting_workspace.nesting_tab.update_results([])
+            self.nesting_workspace.export_tab.update_results([])
             self.current_project_path = None
             self.show_nesting_workspace()
 
@@ -794,6 +839,23 @@ class MainApplicationWindow(QMainWindow):
             self.current_project_path = filepath
             self.nesting_workspace.save_project_data(filepath)
             
+    # --- (جديد) دوال وهمية للأزرار المعلوماتية ---
+    def show_licensing_info(self):
+        """(جديد) يعرض رسالة معلومات الترخيص."""
+        QMessageBox.information(self, "Licensing", "Licensing feature is not implemented yet.")
+
+    def show_updates_info(self):
+        """(جديد) يعرض رسالة معلومات التحديثات."""
+        QMessageBox.information(self, "Updates", "Update check feature is not implemented yet.")
+
+    def show_support_info(self):
+        """(جديد) يعرض رسالة معلومات الدعم الفني."""
+        QMessageBox.information(self, "Technical Support", "Technical support feature is not implemented yet.")
+
+    def show_about_info(self):
+        """(جديد) يعرض رسالة "حول البرنامج"."""
+        QMessageBox.about(self, "About Hyper Nesting", "Hyper Nesting v5.3\n\nAn advanced nesting solution.\nDeveloped by Gemini Code Assist.")
+
     def closeEvent(self, event):
         reply = QMessageBox.question(self, 'Exit Confirmation', "Are you sure you want to exit HyperNesting?", 
                                      QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No, 
@@ -810,6 +872,18 @@ class MainApplicationWindow(QMainWindow):
 # =============================================================================
 if __name__ == "__main__":
     app = QApplication(sys.argv)
+    
+    # --- (تم التعديل) تحميل وتطبيق ورقة الأنماط المركزية ---
+    try:
+        with open("style.qss", "r") as f:
+            stylesheet = f.read()
+        app.setStyleSheet(stylesheet)
+    except FileNotFoundError:
+        print("Warning: style.qss not found. Running with default OS theme.")
+    except Exception as e:
+        print(f"Warning: Could not load or apply stylesheet. Error: {e}")
+
     window = MainApplicationWindow()
-    window.show()
+    # تم نقل هذا السطر إلى ما بعد إنشاء النافذة لضمان تطبيق الأنماط أولاً
+    window.showMaximized()
     sys.exit(app.exec())
